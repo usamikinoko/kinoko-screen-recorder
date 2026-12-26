@@ -1,3 +1,4 @@
+import { Button } from 'antd'
 import type { RecorderStatus } from '../../lib/types'
 import { formatClock } from '../../lib/format'
 import { PauseIcon, PlayIcon, StopIcon } from './Icons'
@@ -18,14 +19,12 @@ export function RecordingBar({ status, busy, onTogglePause, onStop }: RecordingB
         <span className="recording-label">{status.paused ? '已暂停' : '录制中'}</span>
       </div>
       <div className="recording-actions">
-        <button type="button" className="btn secondary" onClick={onTogglePause} disabled={busy}>
-          {status.paused ? <PlayIcon size={16} /> : <PauseIcon size={16} />}
+        <Button onClick={onTogglePause} disabled={busy} icon={status.paused ? <PlayIcon size={14} /> : <PauseIcon size={14} />}>
           {status.paused ? '继续' : '暂停'}
-        </button>
-        <button type="button" className="btn danger" onClick={onStop} disabled={busy}>
-          <StopIcon size={16} />
+        </Button>
+        <Button type="primary" danger onClick={onStop} loading={busy} icon={<StopIcon size={14} />}>
           停止录制
-        </button>
+        </Button>
       </div>
     </div>
   )

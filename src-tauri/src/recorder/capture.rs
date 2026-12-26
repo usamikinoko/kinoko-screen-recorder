@@ -97,6 +97,7 @@ pub fn start(
     let token = frame_pool.FrameArrived(&handler)?;
     let session = frame_pool.CreateCaptureSession(&item)?;
     let _ = session.SetIsCursorCaptureEnabled(config.capture_cursor);
+    let _ = session.SetIsBorderRequired(false);
     session.StartCapture()?;
 
     Ok((
@@ -163,7 +164,7 @@ fn on_frame_arrived(pool: &Direct3D11CaptureFramePool, state: &Arc<Mutex<FrameSt
     let _ = guard.tx.try_send(CapturedFrame { texture });
 }
 
-fn create_d3d_device() -> Result<ID3D11Device> {
+pub(super) fn create_d3d_device() -> Result<ID3D11Device> {
     use windows::Win32::Foundation::HMODULE;
     let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
     let mut device: Option<ID3D11Device> = None;
@@ -199,12 +200,18 @@ fn create_winrt_device(device: &ID3D11Device) -> Result<IDirect3DDevice> {
 }
 
 fn create_capture_item(target: CaptureTarget) -> Result<GraphicsCaptureItem> {
+    use windows::Win32::Foundation::HWND;
     let interop: IGraphicsCaptureItemInterop =
         windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
     match target {
         CaptureTarget::Monitor(index) => {
             let hmon = monitor_at_index(index)?;
             let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(hmon)? };
+            Ok(item)
+        }
+        CaptureTarget::Window(hwnd) => {
+            let handle = HWND(hwnd as *mut core::ffi::c_void);
+            let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(handle)? };
             Ok(item)
         }
     }

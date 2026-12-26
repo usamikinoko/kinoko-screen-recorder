@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Button, Popconfirm, Tooltip } from 'antd'
 import type { Recording } from '../../lib/types'
 import { formatBytes, formatClock, formatDate } from '../../lib/format'
 import { FilmIcon, FolderOpenIcon, PlayIcon, TrashIcon } from './Icons'
@@ -11,13 +11,11 @@ interface HistoryListProps {
 }
 
 export function HistoryList({ recordings, onOpen, onReveal, onDelete }: HistoryListProps) {
-  const [confirmId, setConfirmId] = useState<string | null>(null)
-
   if (recordings.length === 0) {
     return (
       <div className="empty-state">
         <div className="empty-icon">
-          <FilmIcon size={26} />
+          <FilmIcon size={22} />
         </div>
         <div className="empty-title">暂无录制</div>
       </div>
@@ -29,7 +27,7 @@ export function HistoryList({ recordings, onOpen, onReveal, onDelete }: HistoryL
       {recordings.map((recording) => (
         <div className="history-item" key={recording.id}>
           <div className="history-icon">
-            <FilmIcon size={20} />
+            <FilmIcon size={18} />
           </div>
           <div className="history-main">
             <div className="history-name" title={recording.name}>
@@ -56,48 +54,38 @@ export function HistoryList({ recordings, onOpen, onReveal, onDelete }: HistoryL
             </div>
           </div>
           <div className="history-actions">
-            {confirmId === recording.id ? (
-              <>
-                <button type="button" className="btn ghost small" onClick={() => setConfirmId(null)}>
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="btn danger small"
-                  onClick={() => {
-                    setConfirmId(null)
-                    onDelete(recording.id)
-                  }}
-                >
-                  删除
-                </button>
-              </>
-            ) : (
-              <>
-                <button type="button" className="btn secondary small" onClick={() => onOpen(recording.id)}>
-                  <PlayIcon size={14} />
-                  播放
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="在文件夹中显示"
-                  aria-label="在文件夹中显示"
-                  onClick={() => onReveal(recording.id)}
-                >
-                  <FolderOpenIcon size={17} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn danger"
-                  title="删除"
-                  aria-label="删除"
-                  onClick={() => setConfirmId(recording.id)}
-                >
-                  <TrashIcon size={17} />
-                </button>
-              </>
-            )}
+            <Button
+              size="small"
+              type="text"
+              icon={<PlayIcon size={13} />}
+              onClick={() => onOpen(recording.id)}
+            >
+              播放
+            </Button>
+            <Tooltip title="在文件夹中显示">
+              <Button
+                size="small"
+                type="text"
+                icon={<FolderOpenIcon size={15} />}
+                onClick={() => onReveal(recording.id)}
+                aria-label="在文件夹中显示"
+              />
+            </Tooltip>
+            <Popconfirm
+              title="删除这条录制？"
+              okText="删除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => onDelete(recording.id)}
+            >
+              <Button
+                size="small"
+                type="text"
+                className="danger-icon-btn"
+                icon={<TrashIcon size={15} />}
+                aria-label="删除"
+              />
+            </Popconfirm>
           </div>
         </div>
       ))}

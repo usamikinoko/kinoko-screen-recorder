@@ -1,17 +1,20 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties, type PointerEvent } from 'react'
 import { createRoot } from 'react-dom/client'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { listen } from '@tauri-apps/api/event'
 import { api, events } from './lib/api'
-import { errorMessage, formatClock } from './lib/format'
-import type { BubbleOpenPayload, RecorderStatus, Settings } from './lib/types'
+import { formatClock } from './lib/format'
+import { useRecorderStatus } from './lib/useRecorder'
+import type { BubbleOpenPayload, Settings } from './lib/types'
 import { BUBBLE_DIAMETERS } from './lib/types'
 import { PauseIcon, PlayIcon, StopIcon } from './app/components/Icons'
 import './bubble.css'
 
 function Bubble() {
   const [settings, setSettings] = useState<Settings | null>(null)
-  const [status, setStatus] = useState<RecorderStatus>({ active: false, paused: false, elapsed_ms: 0 })
+  const [status, setStatus] = useRecorderStatus(500)
   const [busy, setBusy] = useState(false)
+  const [dragging, setDragging] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -21,30 +24,16 @@ function Bubble() {
         if (alive) setSettings(config.settings)
       })
       .catch(() => {})
-    const refresh = async () => {
-      try {
-        const next = await api.status()
-        if (alive) setStatus(next)
-      } catch {
-        // ignore
-      }
-    }
-    refresh()
-    const timer = window.setInterval(refresh, 250)
-    const unsubs = [
-      listen<BubbleOpenPayload>(events.bubbleOpen, (e) => {
-        setSettings(e.payload.settings)
-        setStatus(e.payload.status)
-        setBusy(false)
-      }),
-      listen<RecorderStatus>(events.state, (e) => setStatus(e.payload)),
-    ]
+    const unlisten = listen<BubbleOpenPayload>(events.bubbleOpen, (e) => {
+      setSettings(e.payload.settings)
+      setStatus(e.payload.status)
+      setBusy(false)
+    })
     return () => {
       alive = false
-      window.clearInterval(timer)
-      unsubs.forEach((p) => p.then((fn) => fn()))
+      unlisten.then((fn) => fn())
     }
-  }, [])
+  }, [setStatus])
 
   const diameter = BUBBLE_DIAMETERS[settings?.bubble_size ?? 'medium']
   const opacity = settings?.bubble_opacity ?? 0.92
@@ -56,9 +45,7 @@ function Bubble() {
     try {
       const next = await api.setPaused(!status.paused)
       setStatus(next)
-    } catch (e) {
-      console.error(errorMessage(e))
-    } finally {
+    } catch {
       setBusy(false)
     }
   }
@@ -68,9 +55,25 @@ function Bubble() {
     setBusy(true)
     try {
       await api.stopRecording()
-    } catch (e) {
-      console.error(errorMessage(e))
+    } catch {
       setBusy(false)
+    }
+  }
+
+  const startDrag = async (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    if ((event.target as HTMLElement).closest('button')) return
+    setDragging(true)
+    try {
+      const win = getCurrentWindow()
+      await win.startDragging()
+      await new Promise((resolve) => window.setTimeout(resolve, 60))
+      const position = await win.outerPosition()
+      await api.saveBubblePosition(Math.round(position.x), Math.round(position.y))
+    } catch {
+      // ignore failed drag
+    } finally {
+      setDragging(false)
     }
   }
 
@@ -79,10 +82,15 @@ function Bubble() {
       className="bubble-root"
       style={{ '--d': `${diameter}px`, '--opacity': opacity } as CSSProperties}
     >
-      <div className={`bubble-circle ${status.paused ? 'paused' : ''}`}>
+      <div
+        className={`bubble-circle ${status.paused ? 'paused' : ''} ${dragging ? 'dragging' : ''}`}
+        onPointerDown={startDrag}
+      >
         <div className="bubble-head">
           <span className="bubble-dot" />
-          {showTimer && <span className="bubble-time">{formatClock(status.elapsed_ms, false)}</span>}
+          {showTimer && (
+            <span className="bubble-time">{formatClock(status.elapsed_ms, false)}</span>
+          )}
         </div>
         <div className="bubble-actions">
           <button

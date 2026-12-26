@@ -2,14 +2,24 @@ import { invoke } from '@tauri-apps/api/core'
 import type {
   AppConfig,
   FinishedPayload,
+  PrimaryDisplay,
   RecorderStatus,
   Recording,
   RecordingOptions,
+  WindowInfo,
 } from './types'
 
 export const api = {
   getConfig: () => invoke<AppConfig>('get_config'),
   updateConfig: (config: AppConfig) => invoke<AppConfig>('update_config', { config }),
+  saveBubblePosition: (x: number, y: number) => invoke<void>('save_bubble_position', { x, y }),
+  resetBubblePosition: () => invoke<AppConfig>('reset_bubble_position'),
+  listWindows: () => invoke<WindowInfo[]>('list_windows'),
+  getPrimaryDisplay: () => invoke<PrimaryDisplay>('get_primary_display'),
+  beginRegionSelection: () => invoke<void>('begin_region_selection'),
+  completeRegionSelection: (x: number, y: number, width: number, height: number) =>
+    invoke<void>('complete_region_selection', { x, y, width, height }),
+  cancelRegionSelection: () => invoke<void>('cancel_region_selection'),
   listRecordings: () => invoke<Recording[]>('list_recordings'),
   openRecording: (id: string) => invoke<void>('open_recording', { id }),
   revealRecording: (id: string) => invoke<void>('reveal_recording', { id }),
@@ -26,6 +36,5 @@ export const events = {
   state: 'recording-state',
   started: 'recording-started',
   bubbleOpen: 'bubble-open',
+  regionSelected: 'region-selected',
 } as const
-
-export type { FinishedPayload }

@@ -1,9 +1,20 @@
+import { useEffect } from 'react'
+import { Button } from 'antd'
+
 interface CountdownOverlayProps {
   value: number
   onCancel: () => void
 }
 
 export function CountdownOverlay({ value, onCancel }: CountdownOverlayProps) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onCancel()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onCancel])
+
   return (
     <div className="countdown-overlay" role="dialog" aria-modal="true">
       <div className="countdown-stage">
@@ -15,9 +26,9 @@ export function CountdownOverlay({ value, onCancel }: CountdownOverlayProps) {
           {value}
         </div>
       </div>
-      <button type="button" className="btn secondary countdown-cancel" onClick={onCancel}>
+      <Button size="middle" className="countdown-cancel" onClick={onCancel}>
         取消
-      </button>
+      </Button>
     </div>
   )
 }

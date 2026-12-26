@@ -1,25 +1,26 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { api, events } from './api'
 import type { FinishedPayload, RecorderStatus } from './types'
 
 const idle: RecorderStatus = { active: false, paused: false, elapsed_ms: 0 }
 
-export function useRecorderStatus(intervalMs = 300) {
+export function useRecorderStatus(pollMs = 500) {
   const [status, setStatus] = useState<RecorderStatus>(idle)
+  const activeRef = useRef(false)
+  activeRef.current = status.active
 
   useEffect(() => {
     let alive = true
-    const refresh = async () => {
+    const refresh = async (force = false) => {
       try {
         const next = await api.status()
-        if (alive) setStatus(next)
+        if (alive && (force || next.active || activeRef.current)) setStatus(next)
       } catch {
-        // ignore transient errors while the backend is starting
+        // backend may still be starting
       }
     }
-    refresh()
-    const timer = window.setInterval(refresh, intervalMs)
+    refresh(true)
     const unsubs = [
       listen<RecorderStatus>(events.state, (e) => setStatus(e.payload)),
       listen<RecorderStatus>(events.started, (e) => setStatus(e.payload)),
@@ -27,10 +28,22 @@ export function useRecorderStatus(intervalMs = 300) {
     ]
     return () => {
       alive = false
-      window.clearInterval(timer)
       unsubs.forEach((p) => p.then((fn) => fn()))
     }
-  }, [intervalMs])
+  }, [])
+
+  useEffect(() => {
+    if (!status.active) return
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await api.status()
+        setStatus(next)
+      } catch {
+        // ignore
+      }
+    }, pollMs)
+    return () => window.clearInterval(timer)
+  }, [status.active, pollMs])
 
   return [status, setStatus] as const
 }

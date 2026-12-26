@@ -1,3 +1,5 @@
+import type { Quality } from './types'
+
 export function pad(value: number): string {
   return String(Math.floor(value)).padStart(2, '0')
 }
@@ -35,13 +37,22 @@ export function formatDate(timestamp: number): string {
   return date.getFullYear() === now.getFullYear() ? base : `${date.getFullYear()}年${base}`
 }
 
-export function timestampForFile(ms: number): string {
-  const d = new Date(ms)
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`
-}
-
 export function errorMessage(error: unknown): string {
   if (typeof error === 'string') return error
   if (error instanceof Error) return error.message
   return String(error)
 }
+
+export function fitOutputSize(sourceW: number, sourceH: number, quality: Quality): [number, number] {
+  const cap = quality === '720p' ? [1280, 720] : quality === '1080p' ? [1920, 1080] : null
+  let w = Math.max(2, sourceW)
+  let h = Math.max(2, sourceH)
+  if (cap) {
+    const scale = Math.min(cap[0] / w, cap[1] / h, 1)
+    w = Math.round(w * scale)
+    h = Math.round(h * scale)
+  }
+  return [Math.max(2, w & ~1), Math.max(2, h & ~1)]
+}
+
+

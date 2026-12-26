@@ -146,3 +146,40 @@ export const SlidersIcon = (p: IconProps) => (
     <circle cx="8" cy="16" r="2" />
   </Base>
 )
+
+export const RestoreIcon = (p: IconProps) => (
+  <Base {...p}>
+    <rect x="4.5" y="8.5" width="10" height="10" rx="1.8" />
+    <path d="M8.5 8.5V7A2 2 0 0 1 10.5 5h7A2 2 0 0 1 19.5 7v7a2 2 0 0 1-2 2h-1.5" />
+  </Base>
+)
+
+export const WindowIcon = (p: IconProps) => (
+  <Base {...p}>
+    <rect x="3.5" y="5" width="17" height="14" rx="2.2" />
+    <path d="M3.5 9h17" />
+    <path d="M6.5 7h.01M9 7h.01" />
+  </Base>
+)
+
+export const CropIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M6.5 4v12.5a1 1 0 0 0 1 1H20" />
+    <path d="M4 6.5h12.5a1 1 0 0 1 1 1V20" />
+  </Base>
+)
+
+export const RefreshIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M19 8.5A7.5 7.5 0 1 0 19.5 14" />
+    <path d="M19.5 4v4.5H15" />
+  </Base>
+)
+
+export const ResetIcon = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M4.5 8.5h4V4.5" />
+    <path d="M4.8 8.5A8 8 0 1 1 4 13" />
+  </Base>
+)
+

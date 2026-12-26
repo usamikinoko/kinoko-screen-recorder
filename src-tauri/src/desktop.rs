@@ -1,18 +1,25 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use tauri::{LogicalPosition, LogicalSize, WebviewWindow};
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::RECT;
+use serde::Serialize;
+use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowDisplayAffinity, SystemParametersInfoW, SW_SHOWNORMAL, SPI_GETWORKAREA,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE,
+    EnumWindows, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    SetWindowDisplayAffinity, SystemParametersInfoW, GWL_EXSTYLE, SW_SHOWNORMAL, SPI_GETWORKAREA,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WS_EX_TOOLWINDOW,
 };
 
 pub fn exclude_from_capture(window: &WebviewWindow) {
     if let Ok(hwnd) = window.hwnd() {
-        let raw = windows::Win32::Foundation::HWND(hwnd.0 as *mut core::ffi::c_void);
+        let raw = HWND(hwnd.0 as *mut core::ffi::c_void);
         unsafe {
             let _ = SetWindowDisplayAffinity(raw, WDA_EXCLUDEFROMCAPTURE);
         }
@@ -27,33 +34,45 @@ pub fn bubble_diameter(size: &str) -> f64 {
     }
 }
 
-pub fn position_bubble(window: &WebviewWindow, corner: &str, size: &str) -> tauri::Result<()> {
+pub fn position_bubble(
+    window: &WebviewWindow,
+    size: &str,
+    position: Option<[i32; 2]>,
+) -> tauri::Result<()> {
     let diameter = bubble_diameter(size);
-    let inset = 8.0;
-    let window_size = diameter + inset * 2.0;
     let scale = window
         .primary_monitor()
         .ok()
         .flatten()
         .map(|m| m.scale_factor())
         .unwrap_or(1.0);
-    let (wx, wy, ww, wh) = work_area(scale);
-    let margin = 20.0;
-    let edge = margin - inset;
-    let x = match corner {
-        "bottom-left" | "top-left" => wx + edge,
-        _ => wx + ww - window_size - edge,
+    let inset = 4.0;
+    let logical_size = diameter + inset * 2.0;
+    let px_size = (logical_size * scale).round() as i32;
+    let diameter_px = (diameter * scale).round() as i32;
+    let (wx, wy, ww, wh) = work_area_physical();
+    let margin = (16.0 * scale).round() as i32;
+    window.set_size(PhysicalSize::new(px_size as u32, px_size as u32))?;
+    let actual = window.outer_size()?;
+    let actual_w = (actual.width as i32).max(px_size);
+    let actual_h = (actual.height as i32).max(px_size);
+    let (mut x, mut y) = match position {
+        Some([px, py]) => (px, py),
+        None => {
+            let center_x = wx + ww - margin - diameter_px / 2;
+            let center_y = wy + wh - margin - diameter_px / 2;
+            (center_x - actual_w / 2, center_y - actual_h / 2)
+        }
     };
-    let y = match corner {
-        "top-left" | "top-right" => wy + edge,
-        _ => wy + wh - window_size - edge,
-    };
-    window.set_size(LogicalSize::new(window_size, window_size))?;
-    window.set_position(LogicalPosition::new(x, y))?;
+    let max_x = (wx + ww - actual_w).max(wx);
+    let max_y = (wy + wh - actual_h).max(wy);
+    x = x.clamp(wx, max_x);
+    y = y.clamp(wy, max_y);
+    window.set_position(PhysicalPosition::new(x, y))?;
     Ok(())
 }
 
-fn work_area(scale: f64) -> (f64, f64, f64, f64) {
+fn work_area_physical() -> (i32, i32, i32, i32) {
     let mut rect = RECT::default();
     let ok = unsafe {
         SystemParametersInfoW(
@@ -64,15 +83,117 @@ fn work_area(scale: f64) -> (f64, f64, f64, f64) {
         )
     };
     if ok.is_err() {
-        return (0.0, 0.0, 1920.0, 1080.0);
+        return (0, 0, 1920, 1080);
     }
-    let s = scale.max(1.0);
-    (
-        rect.left as f64 / s,
-        rect.top as f64 / s,
-        (rect.right - rect.left) as f64 / s,
-        (rect.bottom - rect.top) as f64 / s,
+    (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct WindowInfo {
+    pub id: i64,
+    pub title: String,
+    pub process: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn list_windows() -> Vec<WindowInfo> {
+    struct Collector {
+        windows: Vec<WindowInfo>,
+    }
+    unsafe extern "system" fn callback(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        let collector = &mut *(data.0 as *mut Collector);
+        if let Some(info) = describe_window(hwnd) {
+            collector.windows.push(info);
+        }
+        true.into()
+    }
+    let mut collector = Collector {
+        windows: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(Some(callback), LPARAM(&mut collector as *mut _ as isize));
+    }
+    collector
+        .windows
+        .sort_by(|a, b| b.width.cmp(&a.width).then_with(|| a.title.cmp(&b.title)));
+    collector.windows
+}
+
+unsafe fn describe_window(hwnd: HWND) -> Option<WindowInfo> {
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return None;
+    }
+    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if ex_style & WS_EX_TOOLWINDOW.0 != 0 {
+        return None;
+    }
+    let mut cloaked = 0u32;
+    if DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut _ as *mut core::ffi::c_void,
+        std::mem::size_of::<u32>() as u32,
     )
+    .is_ok()
+        && cloaked != 0
+    {
+        return None;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 || pid == std::process::id() {
+        return None;
+    }
+    let title_len = GetWindowTextLengthW(hwnd);
+    if title_len <= 0 {
+        return None;
+    }
+    let mut title_buf = vec![0u16; title_len as usize + 1];
+    let written = GetWindowTextW(hwnd, &mut title_buf);
+    if written <= 0 {
+        return None;
+    }
+    let title = String::from_utf16_lossy(&title_buf[..written as usize]);
+    if title.trim().is_empty() {
+        return None;
+    }
+    let mut rect = RECT::default();
+    GetWindowRect(hwnd, &mut rect).ok()?;
+    let width = (rect.right - rect.left).max(0) as u32;
+    let height = (rect.bottom - rect.top).max(0) as u32;
+    if width < 160 || height < 120 {
+        return None;
+    }
+    let process = process_name(pid).unwrap_or_else(|| "未知程序".into());
+    Some(WindowInfo {
+        id: hwnd.0 as i64,
+        title,
+        process,
+        width,
+        height,
+    })
+}
+
+unsafe fn process_name(pid: u32) -> Option<String> {
+    let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(
+        handle,
+        PROCESS_NAME_FORMAT(0),
+        PWSTR(buf.as_mut_ptr()),
+        &mut len,
+    );
+    let _ = CloseHandle(handle);
+    ok.ok()?;
+    let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+    path.file_name().map(|n| n.to_string_lossy().to_string())
+}
+
+pub fn window_available(hwnd: isize) -> bool {
+    let handle = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe { IsWindow(Some(handle)).as_bool() && IsWindowVisible(handle).as_bool() && !IsIconic(handle).as_bool() }
 }
 
 pub fn open_path(path: &Path) -> Result<(), String> {

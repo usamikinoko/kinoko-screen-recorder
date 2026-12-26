@@ -18,6 +18,7 @@ use audio::aac::AacEncoder;
 use audio::capture::{self as audio_capture, AudioCapture, CHANNELS, SAMPLE_RATE};
 use audio::{AudioBuffer, AudioSource};
 use capture::{CaptureConfig, CaptureSession};
+use convert::SourceArea;
 use encoder::MfH264Encoder;
 use mux::{AudioTrack, Mp4Recorder};
 
@@ -37,6 +38,8 @@ pub enum RecorderError {
     Audio(String),
     #[error("recording worker failed: {0}")]
     Worker(String),
+    #[error("invalid recording area: {0}")]
+    InvalidArea(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -52,14 +55,24 @@ unsafe impl Send for CapturedFrame {}
 #[derive(Clone, Copy, Debug)]
 pub enum CaptureTarget {
     Monitor(usize),
+    Window(isize),
 }
 
 #[derive(Clone, Copy, Debug)]
+pub enum RecordMode {
+    Fullscreen,
+    Window(isize),
+    Region { x: i32, y: i32, width: u32, height: u32 },
+}
+
+#[derive(Clone, Debug)]
 pub struct VideoConfig {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
     pub bitrate: u32,
+    pub quality: u32,
+    pub saturation: f32,
 }
 
 #[derive(Clone, Default)]
@@ -123,6 +136,15 @@ impl RecorderClock {
         self.inner.lock().map(|g| g.paused).unwrap_or(false)
     }
 
+    fn reset(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.started = Instant::now();
+            g.paused = false;
+            g.paused_at = None;
+            g.paused_total = Duration::ZERO;
+        }
+    }
+
     pub fn elapsed(&self) -> Duration {
         let Ok(g) = self.inner.lock() else {
             return Duration::ZERO;
@@ -140,10 +162,11 @@ impl RecorderClock {
 
 pub struct StartOptions {
     pub path: PathBuf,
-    pub width: u32,
-    pub height: u32,
+    pub mode: RecordMode,
+    pub quality: String,
     pub fps: u32,
-    pub bitrate: u32,
+    pub bitrate_preset: String,
+    pub saturation: f32,
     pub system_audio: bool,
     pub microphone: bool,
     pub show_cursor: bool,
@@ -192,6 +215,38 @@ impl RecorderHandle {
     }
 }
 
+pub fn output_size(source_w: u32, source_h: u32, quality: &str) -> (u32, u32) {
+    let (max_w, max_h) = match quality {
+        "720p" => (1280.0, 720.0),
+        "1080p" => (1920.0, 1080.0),
+        _ => (f64::INFINITY, f64::INFINITY),
+    };
+    let sw = source_w.max(2) as f64;
+    let sh = source_h.max(2) as f64;
+    let scale = (max_w / sw).min(max_h / sh).min(1.0);
+    let even = |v: f64| (((v * scale).round() as u32) & !1).max(2);
+    (even(sw), even(sh))
+}
+
+pub fn bitrate_for(preset: &str, width: u32, height: u32, fps: u32) -> u32 {
+    let bpp = match preset {
+        "standard" => 0.07,
+        "ultra" => 0.30,
+        _ => 0.15,
+    };
+    let raw = width as f64 * height as f64 * fps as f64 * bpp;
+    let clamped = raw.clamp(1_000_000.0, 120_000_000.0);
+    ((clamped / 100_000.0).round() as u32) * 100_000
+}
+
+pub fn quality_level(preset: &str) -> u32 {
+    match preset {
+        "standard" => 55,
+        "ultra" => 85,
+        _ => 70,
+    }
+}
+
 pub fn start(options: StartOptions) -> Result<RecorderHandle> {
     let clock = RecorderClock::new();
     let stop = Arc::new(AtomicBool::new(false));
@@ -225,8 +280,10 @@ struct Worker {
     recorder: Arc<Mutex<Mp4Recorder>>,
     audio_handle: Option<JoinHandle<()>>,
     rx: Receiver<CapturedFrame>,
-    seq: u64,
+    last_frame: Option<ID3D11Texture2D>,
+    region: Option<RecordMode>,
     fps: u32,
+    warmup_slots: u64,
     clock: RecorderClock,
     stop: Arc<AtomicBool>,
     path: PathBuf,
@@ -260,21 +317,55 @@ fn setup(
     _setup_tx: &Sender<Result<()>>,
 ) -> Result<Worker> {
     let fps = options.fps.max(1);
+    let (target, region) = match options.mode {
+        RecordMode::Fullscreen => (CaptureTarget::Monitor(0), None),
+        RecordMode::Window(hwnd) => (CaptureTarget::Window(hwnd), None),
+        RecordMode::Region {
+            x,
+            y,
+            width,
+            height,
+        } => (
+            CaptureTarget::Monitor(0),
+            Some((x, y, width, height)),
+        ),
+    };
     let (session, rx) = capture::start(
         CaptureConfig {
-            target: CaptureTarget::Monitor(0),
+            target,
             capture_cursor: options.show_cursor,
         },
-        8,
+        2,
     )?;
-    let (src_width, src_height) = session.size();
-    let video_cfg = VideoConfig {
-        width: options.width,
-        height: options.height,
-        fps,
-        bitrate: options.bitrate,
+    let (monitor_w, monitor_h) = session.size();
+    let (source_w, source_h) = match region {
+        Some((x, y, width, height)) => {
+            let valid = x >= 0
+                && y >= 0
+                && width >= 8
+                && height >= 8
+                && x as u32 + width <= monitor_w
+                && y as u32 + height <= monitor_h;
+            if !valid {
+                return Err(RecorderError::InvalidArea(
+                    "选区超出屏幕范围，请重新选择".into(),
+                ));
+            }
+            (width, height)
+        }
+        None => (monitor_w, monitor_h),
     };
-    let mut encoder = MfH264Encoder::new(session.device(), video_cfg, src_width, src_height)?;
+    let (out_w, out_h) = output_size(source_w, source_h, &options.quality);
+    let bitrate = bitrate_for(&options.bitrate_preset, out_w, out_h, fps);
+    let video_cfg = VideoConfig {
+        width: out_w,
+        height: out_h,
+        fps,
+        bitrate,
+        quality: quality_level(&options.bitrate_preset),
+        saturation: options.saturation.clamp(0.6, 1.6),
+    };
+    let mut encoder = MfH264Encoder::new(session.device(), video_cfg.clone())?;
 
     let mut audio_captures: Vec<AudioCapture> = Vec::new();
     let mut audio_rxs: Vec<Receiver<AudioBuffer>> = Vec::new();
@@ -291,12 +382,13 @@ fn setup(
         }
     }
 
+    clock.reset();
+    let frame_ns = 1_000_000_000u64 / fps as u64;
     let mut warm_samples: Vec<EncodedSample> = Vec::new();
-    let mut seq: u64 = 0;
-    let mut input_idx: u64 = 0;
     let mut warm_frames: u64 = 0;
     let warm_start = Instant::now();
-    let frame_ns = 1_000_000_000u64 / fps as u64;
+    let mut last_frame: Option<ID3D11Texture2D> = None;
+    let region_area = region;
     while (encoder.parameter_sets().sps.is_empty() || warm_samples.is_empty())
         && warm_start.elapsed() < Duration::from_secs(6)
     {
@@ -305,41 +397,39 @@ fn setup(
         if deadline > now {
             std::thread::sleep(deadline - now);
         }
-        let mut latest = None;
         while let Ok(frame) = rx.try_recv() {
-            latest = Some(frame);
+            last_frame = Some(frame.texture);
         }
-        let Some(frame) = latest else {
+        let Some(texture) = last_frame.as_ref() else {
             std::thread::sleep(Duration::from_millis(2));
             continue;
         };
+        let area = area_for(texture, region_area);
+        let timestamp = Duration::from_nanos(warm_frames * frame_ns);
         let mut out = Vec::new();
-        encoder.encode(
-            &frame.texture,
-            Duration::from_nanos(input_idx * frame_ns),
-            &mut out,
-        )?;
-        input_idx += 1;
+        encoder.encode(texture, area, timestamp, &mut out)?;
         warm_frames += 1;
-        for mut sample in out {
-            sample.timestamp = Duration::from_nanos(seq * frame_ns);
-            seq += 1;
+        for sample in out {
             warm_samples.push(sample);
+        }
+        if !warm_samples.is_empty() && !encoder.parameter_sets().sps.is_empty() {
+            break;
         }
     }
     if encoder.parameter_sets().sps.is_empty() || warm_samples.is_empty() {
         return Err(RecorderError::Worker("encoder warmup failed".into()));
     }
 
+    let audio_bitrate = 192_000;
     let audio_track = if audio_rxs.is_empty() {
         None
     } else {
-        match AacEncoder::new(SAMPLE_RATE, CHANNELS, 128_000) {
+        match AacEncoder::new(SAMPLE_RATE, CHANNELS, audio_bitrate) {
             Ok(enc) => Some(AudioTrack {
                 sample_rate: SAMPLE_RATE,
                 channels: CHANNELS,
                 asc: enc.audio_specific_config().to_vec(),
-                bitrate: 128_000,
+                bitrate: audio_bitrate,
             }),
             Err(_) => {
                 audio_rxs.clear();
@@ -364,7 +454,7 @@ fn setup(
         let audio_clock = clock.clone();
         let audio_stop = stop.clone();
         Some(std::thread::spawn(move || {
-            if let Ok(enc) = AacEncoder::new(SAMPLE_RATE, CHANNELS, 128_000) {
+            if let Ok(enc) = AacEncoder::new(SAMPLE_RATE, CHANNELS, audio_bitrate) {
                 let _ = audio_worker(
                     enc,
                     audio_rxs,
@@ -385,26 +475,71 @@ fn setup(
         recorder,
         audio_handle,
         rx,
-        seq,
+        last_frame,
+        region: region.map(|(x, y, width, height)| RecordMode::Region {
+            x,
+            y,
+            width,
+            height,
+        }),
         fps,
+        warmup_slots: warm_frames,
         clock,
         stop,
         path: options.path,
-        width: options.width,
-        height: options.height,
+        width: out_w,
+        height: out_h,
         has_audio,
     })
 }
 
+fn area_for(texture: &ID3D11Texture2D, region: Option<(i32, i32, u32, u32)>) -> SourceArea {
+    match region {
+        Some((x, y, width, height)) => SourceArea {
+            x: x as f32,
+            y: y as f32,
+            width: width as f32,
+            height: height as f32,
+        },
+        None => {
+            let (w, h) = texture_size(texture);
+            SourceArea::full(w, h)
+        }
+    }
+}
+
+fn texture_size(texture: &ID3D11Texture2D) -> (u32, u32) {
+    let mut desc = windows::Win32::Graphics::Direct3D11::D3D11_TEXTURE2D_DESC::default();
+    unsafe { texture.GetDesc(&mut desc) };
+    (desc.Width, desc.Height)
+}
+
 impl Worker {
+    fn frame_area(&self, texture: &ID3D11Texture2D) -> SourceArea {
+        match self.region {
+            Some(RecordMode::Region {
+                x,
+                y,
+                width,
+                height,
+            }) => SourceArea {
+                x: x as f32,
+                y: y as f32,
+                width: width as f32,
+                height: height as f32,
+            },
+            _ => {
+                let (w, h) = texture_size(texture);
+                SourceArea::full(w, h)
+            }
+        }
+    }
+
     fn run(mut self) -> Result<RecordingMeta> {
         let loop_result = self.encode_loop();
-        let frame_ns = 1_000_000_000u64 / self.fps.max(1) as u64;
         let mut tail = Vec::new();
         let _ = self.encoder.drain(&mut tail);
-        for mut sample in tail {
-            sample.timestamp = Duration::from_nanos(self.seq * frame_ns);
-            self.seq += 1;
+        for sample in tail {
             if let Ok(mut rec) = self.recorder.lock() {
                 let _ = rec.write(&sample);
             }
@@ -419,8 +554,9 @@ impl Worker {
         loop_result?;
         finalize_result?;
         let size = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        let duration_ms = self.clock.elapsed().as_millis().max(1) as u64;
         Ok(RecordingMeta {
-            duration_ms: self.seq * 1000 / self.fps.max(1) as u64,
+            duration_ms,
             size,
             width: self.width,
             height: self.height,
@@ -433,7 +569,9 @@ impl Worker {
         let fps = self.fps.max(1) as u64;
         let frame_ns = 1_000_000_000u64 / fps;
         let frame_dur = Duration::from_nanos(frame_ns);
-        let mut next_deadline = Instant::now();
+        let slot_of = |clock: &RecorderClock| (clock.elapsed().as_nanos() as u64) / frame_ns;
+        let mut next_local = 0u64;
+        let mut last_local: Option<u64> = Some(self.warmup_slots.saturating_sub(1));
         let mut was_paused = false;
 
         while !self.stop.load(Ordering::SeqCst) {
@@ -444,12 +582,19 @@ impl Worker {
                 continue;
             }
             if was_paused {
-                next_deadline = Instant::now();
+                next_local = slot_of(&self.clock);
+                if let Some(last) = last_local {
+                    next_local = next_local.max(last + 1);
+                }
                 was_paused = false;
             }
-            let now = Instant::now();
-            if next_deadline > now {
-                std::thread::sleep(next_deadline - now);
+
+            let now_local = slot_of(&self.clock);
+            if now_local < next_local {
+                let remaining =
+                    Duration::from_nanos((next_local - now_local) * frame_ns);
+                std::thread::sleep(remaining.min(Duration::from_millis(4)));
+                continue;
             }
             if self.stop.load(Ordering::SeqCst) {
                 break;
@@ -458,33 +603,28 @@ impl Worker {
                 continue;
             }
 
-            let mut latest = None;
             while let Ok(frame) = self.rx.try_recv() {
-                latest = Some(frame);
+                self.last_frame = Some(frame.texture);
             }
-            let Some(frame) = latest else {
+            let Some(texture) = self.last_frame.clone() else {
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             };
 
+            let min_local = last_local.map(|l| l + 1).unwrap_or(0);
+            let local = now_local.max(min_local).max(next_local);
+            let timestamp = Duration::from_nanos(local * frame_ns);
+            let area = self.frame_area(&texture);
             let mut out = Vec::new();
-            self.encoder.encode(
-                &frame.texture,
-                Duration::from_nanos(self.seq * frame_ns),
-                &mut out,
-            )?;
-            for mut sample in out {
-                sample.timestamp = Duration::from_nanos(self.seq * frame_ns);
-                self.seq += 1;
+            self.encoder.encode(&texture, area, timestamp, &mut out)?;
+            for sample in out {
                 if let Ok(mut rec) = self.recorder.lock() {
                     rec.write(&sample)?;
                 }
             }
-            next_deadline += frame_dur;
-            let now = Instant::now();
-            if next_deadline < now {
-                next_deadline = now;
-            }
+            last_local = Some(local);
+            next_local = slot_of(&self.clock).max(local + 1);
+            let _ = frame_dur;
         }
         Ok(())
     }
@@ -583,23 +723,29 @@ fn audio_worker(
 mod tests {
     use super::*;
 
-    #[test]
-    fn records_short_clip() {
+    fn test_options(name: &str, mode: RecordMode) -> StartOptions {
         let dir = std::env::temp_dir().join("light-screen-test");
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("clip.mp4");
+        let path = dir.join(name);
         let _ = std::fs::remove_file(&path);
-        let handle = start(StartOptions {
-            path: path.clone(),
-            width: 1280,
-            height: 720,
+        StartOptions {
+            path,
+            mode,
+            quality: "720p".into(),
             fps: 30,
-            bitrate: 1_600_000,
+            bitrate_preset: "standard".into(),
+            saturation: 1.0,
             system_audio: false,
             microphone: false,
-            show_cursor: true,
-        })
-        .expect("start");
+            show_cursor: false,
+        }
+    }
+
+    #[test]
+    fn records_short_clip() {
+        let options = test_options("clip.mp4", RecordMode::Fullscreen);
+        let path = options.path.clone();
+        let handle = start(options).expect("start");
         std::thread::sleep(Duration::from_millis(600));
         handle.pause();
         std::thread::sleep(Duration::from_millis(500));
@@ -608,7 +754,7 @@ mod tests {
         let meta = handle.stop().expect("stop");
         assert!(meta.size > 1000, "size {}", meta.size);
         assert!(meta.duration_ms >= 1400, "duration {}", meta.duration_ms);
-        assert!(meta.duration_ms < 2200, "duration {}", meta.duration_ms);
+        assert!(meta.duration_ms < 2400, "duration {}", meta.duration_ms);
         assert!(path.exists());
     }
 }

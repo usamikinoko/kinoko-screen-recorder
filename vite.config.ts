@@ -16,6 +16,7 @@ export default defineConfig({
       input: {
         main: resolve(import.meta.dirname, 'index.html'),
         bubble: resolve(import.meta.dirname, 'bubble.html'),
+        region: resolve(import.meta.dirname, 'region.html'),
       },
     },
   },

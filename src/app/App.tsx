@@ -1,26 +1,36 @@
 import { useEffect, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
+import { App as AntApp } from 'antd'
 import { api, events } from '../lib/api'
 import { errorMessage } from '../lib/format'
 import { useRecorderStatus } from '../lib/useRecorder'
-import type { AppConfig, FinishedPayload, Page, Recording } from '../lib/types'
+import type {
+  AppConfig,
+  FinishedPayload,
+  Page,
+  PrimaryDisplay,
+  Recording,
+  RegionSelectedPayload,
+} from '../lib/types'
 import { CountdownOverlay } from './components/CountdownOverlay'
 import { RecordPage } from './components/RecordPage'
 import { SettingsPage } from './components/SettingsPage'
 import { Sidebar } from './components/Sidebar'
+import { TitleBar } from './components/TitleBar'
 
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 
 export default function App() {
+  const { message } = AntApp.useApp()
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [recordings, setRecordings] = useState<Recording[]>([])
+  const [display, setDisplay] = useState<PrimaryDisplay | null>(null)
   const [page, setPage] = useState<Page>('record')
-  const [status, setStatus] = useRecorderStatus(300)
+  const [status, setStatus] = useRecorderStatus(500)
   const [countdown, setCountdown] = useState<number | null>(null)
   const [starting, setStarting] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
   const configRef = useRef<AppConfig | null>(null)
   const saveTimer = useRef<number | undefined>(undefined)
   const cancelRef = useRef(false)
@@ -32,28 +42,32 @@ export default function App() {
         configRef.current = next
         setConfig(next)
       })
-      .catch((e) => setToast(errorMessage(e)))
+      .catch((e) => message.error(errorMessage(e)))
     api.listRecordings().then(setRecordings).catch(() => {})
-  }, [])
+    api.getPrimaryDisplay().then(setDisplay).catch(() => {})
+  }, [message])
 
   useEffect(() => {
-    const unlisten = listen<FinishedPayload>(events.finished, (e) => {
+    const unlistenFinished = listen<FinishedPayload>(events.finished, (e) => {
       const { recording, error } = e.payload
       if (recording) {
         setRecordings((prev) => [recording, ...prev.filter((r) => r.id !== recording.id)])
+        message.success('录制已保存')
       }
-      if (error) setToast(error)
+      if (error) message.error(error)
+    })
+    const unlistenRegion = listen<RegionSelectedPayload>(events.regionSelected, (e) => {
+      applyConfig((c) => ({
+        ...c,
+        options: { ...c.options, mode: 'region', region: e.payload.region },
+      }))
+      setPage('record')
     })
     return () => {
-      unlisten.then((fn) => fn())
+      unlistenFinished.then((fn) => fn())
+      unlistenRegion.then((fn) => fn())
     }
-  }, [])
-
-  useEffect(() => {
-    if (!toast) return
-    const timer = window.setTimeout(() => setToast(null), 3600)
-    return () => window.clearTimeout(timer)
-  }, [toast])
+  }, [message])
 
   useEffect(() => {
     return () => window.clearTimeout(saveTimer.current)
@@ -69,9 +83,9 @@ export default function App() {
           setConfig(saved)
         }
       } catch (e) {
-        setToast(errorMessage(e))
+        message.error(errorMessage(e))
       }
-    }, 120)
+    }, 160)
   }
 
   const applyConfig = (updater: (current: AppConfig) => AppConfig) => {
@@ -98,7 +112,7 @@ export default function App() {
       const next = await api.startRecording(configRef.current.options)
       setStatus(next)
     } catch (e) {
-      setToast(errorMessage(e))
+      message.error(errorMessage(e))
     } finally {
       setCountdown(null)
       setStarting(false)
@@ -117,7 +131,7 @@ export default function App() {
       const next = await api.setPaused(!status.paused)
       setStatus(next)
     } catch (e) {
-      setToast(errorMessage(e))
+      message.error(errorMessage(e))
     } finally {
       setBusy(false)
     }
@@ -127,27 +141,20 @@ export default function App() {
     if (busy) return
     setBusy(true)
     try {
-      const payload = await api.stopRecording()
-      if (payload.recording) {
-        setRecordings((prev) => [
-          payload.recording!,
-          ...prev.filter((r) => r.id !== payload.recording!.id),
-        ])
-      }
-      if (payload.error) setToast(payload.error)
+      await api.stopRecording()
     } catch (e) {
-      setToast(errorMessage(e))
+      message.error(errorMessage(e))
     } finally {
       setBusy(false)
     }
   }
 
   const openRecording = (id: string) => {
-    api.openRecording(id).catch((e) => setToast(errorMessage(e)))
+    api.openRecording(id).catch((e) => message.error(errorMessage(e)))
   }
 
   const revealRecording = (id: string) => {
-    api.revealRecording(id).catch((e) => setToast(errorMessage(e)))
+    api.revealRecording(id).catch((e) => message.error(errorMessage(e)))
   }
 
   const deleteRecording = async (id: string) => {
@@ -155,12 +162,12 @@ export default function App() {
       await api.deleteRecording(id)
       setRecordings((prev) => prev.filter((r) => r.id !== id))
     } catch (e) {
-      setToast(errorMessage(e))
+      message.error(errorMessage(e))
     }
   }
 
   const openSaveDir = () => {
-    api.openSaveDir().catch((e) => setToast(errorMessage(e)))
+    api.openSaveDir().catch((e) => message.error(errorMessage(e)))
   }
 
   const chooseDir = async () => {
@@ -176,52 +183,70 @@ export default function App() {
         applyConfig((c) => ({ ...c, settings: { ...c.settings, save_dir: selected } }))
       }
     } catch (e) {
-      setToast(errorMessage(e))
+      message.error(errorMessage(e))
+    }
+  }
+
+  const beginRegionSelection = () => {
+    api.beginRegionSelection().catch((e) => message.error(errorMessage(e)))
+  }
+
+  const resetBubblePosition = async () => {
+    try {
+      const saved = await api.resetBubblePosition()
+      configRef.current = saved
+      setConfig(saved)
+    } catch (e) {
+      message.error(errorMessage(e))
     }
   }
 
   if (!config) {
     return (
-      <div className="loading-screen">
-        <img src="/favicon.svg" alt="" />
+      <div className="app-frame">
+        <TitleBar />
+        <div className="loading-screen">
+          <img src="/favicon.svg" alt="" />
+        </div>
       </div>
     )
   }
 
   return (
-    <div className="app-shell">
-      <Sidebar page={page} onNavigate={setPage} onOpenSaveDir={openSaveDir} />
-      <main className="content">
-        {page === 'record' ? (
-          <RecordPage
-            options={config.options}
-            status={status}
-            recordings={recordings}
-            starting={starting}
-            busy={busy}
-            onOptionsChange={(options) => applyConfig((c) => ({ ...c, options }))}
-            onStart={beginRecording}
-            onTogglePause={togglePause}
-            onStop={stopRecording}
-            onOpenRecording={openRecording}
-            onRevealRecording={revealRecording}
-            onDeleteRecording={deleteRecording}
-          />
-        ) : (
-          <SettingsPage
-            config={config}
-            onChange={applyConfig}
-            onOpenSaveDir={openSaveDir}
-            onChooseDir={chooseDir}
-          />
-        )}
-      </main>
+    <div className="app-frame">
+      <TitleBar />
+      <div className="app-shell">
+        <Sidebar page={page} onNavigate={setPage} onOpenSaveDir={openSaveDir} />
+        <main className="content">
+          {page === 'record' ? (
+            <RecordPage
+              options={config.options}
+              status={status}
+              recordings={recordings}
+              display={display}
+              starting={starting}
+              busy={busy}
+              onOptionsChange={(options) => applyConfig((c) => ({ ...c, options }))}
+              onBeginRegionSelection={beginRegionSelection}
+              onStart={beginRecording}
+              onTogglePause={togglePause}
+              onStop={stopRecording}
+              onOpenRecording={openRecording}
+              onRevealRecording={revealRecording}
+              onDeleteRecording={deleteRecording}
+            />
+          ) : (
+            <SettingsPage
+              config={config}
+              onChange={applyConfig}
+              onOpenSaveDir={openSaveDir}
+              onChooseDir={chooseDir}
+              onResetBubblePosition={resetBubblePosition}
+            />
+          )}
+        </main>
+      </div>
       {countdown !== null && <CountdownOverlay value={countdown} onCancel={cancelCountdown} />}
-      {toast && (
-        <div className="toast" role="status">
-          {toast}
-        </div>
-      )}
     </div>
   )
 }

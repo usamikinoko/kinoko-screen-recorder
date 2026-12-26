@@ -16,7 +16,8 @@ pub struct AudioTrack {
 }
 
 pub struct Mp4Recorder {
-    writer: IMFSinkWriter,
+    writer: Option<IMFSinkWriter>,
+    path: std::path::PathBuf,
     stream_index: u32,
     audio_indices: Vec<u32>,
     audio_rates: Vec<u32>,
@@ -67,7 +68,8 @@ impl Mp4Recorder {
             writer.BeginWriting()?;
 
             Ok(Self {
-                writer,
+                writer: Some(writer),
+                path: path.as_ref().to_path_buf(),
                 stream_index,
                 audio_indices,
                 audio_rates,
@@ -95,7 +97,9 @@ impl Mp4Recorder {
             sample.SetSampleTime(duration_to_hns(timestamp))?;
             let rate = self.audio_rates.get(track).copied().unwrap_or(48000).max(1);
             sample.SetSampleDuration(1024 * HNS_PER_SEC / rate as i64)?;
-            self.writer.WriteSample(idx, &sample)?;
+            if let Some(writer) = self.writer.as_ref() {
+                writer.WriteSample(idx, &sample)?;
+            }
         }
         Ok(())
     }
@@ -103,7 +107,9 @@ impl Mp4Recorder {
     pub fn write(&mut self, sample: &EncodedSample) -> Result<()> {
         unsafe {
             let mf_sample = self.build_sample(sample)?;
-            self.writer.WriteSample(self.stream_index, &mf_sample)?;
+            if let Some(writer) = self.writer.as_ref() {
+                writer.WriteSample(self.stream_index, &mf_sample)?;
+            }
         }
         Ok(())
     }
@@ -112,9 +118,12 @@ impl Mp4Recorder {
         if self.finalized {
             return Ok(());
         }
-        unsafe {
-            self.writer.Finalize()?;
+        if let Some(writer) = self.writer.take() {
+            unsafe {
+                writer.Finalize()?;
+            }
         }
+        let _ = patch_color_box(&self.path);
         self.finalized = true;
         Ok(())
     }
@@ -174,6 +183,10 @@ unsafe fn build_h264_type(cfg: &VideoConfig, params: &ParameterSets) -> Result<I
         &MF_MT_INTERLACE_MODE,
         MFVideoInterlace_Progressive.0 as u32,
     )?;
+    let _ = mt.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32);
+    let _ = mt.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32);
+    let _ = mt.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32);
+    let _ = mt.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32);
     if !params.sps.is_empty() && !params.pps.is_empty() {
         let seq_header = build_avcc(&params.sps, &params.pps);
         mt.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &seq_header)
@@ -211,6 +224,102 @@ pub fn build_avcc(sps: &[u8], pps: &[u8]) -> Vec<u8> {
     v.extend_from_slice(&(pps.len() as u16).to_be_bytes());
     v.extend_from_slice(pps);
     v
+}
+
+#[derive(Clone, Copy)]
+struct BoxRef {
+    start: usize,
+    size: usize,
+}
+
+fn read_box(data: &[u8], pos: usize, end: usize) -> Option<(BoxRef, [u8; 4])> {
+    if pos + 8 > end {
+        return None;
+    }
+    let mut size = u32::from_be_bytes(data[pos..pos + 4].try_into().ok()?) as usize;
+    let mut header = 8usize;
+    if size == 1 {
+        if pos + 16 > end {
+            return None;
+        }
+        size = u64::from_be_bytes(data[pos + 8..pos + 16].try_into().ok()?) as usize;
+        header = 16;
+    } else if size == 0 {
+        size = end - pos;
+    }
+    if size < header || pos + size > end {
+        return None;
+    }
+    let kind: [u8; 4] = data[pos + 4..pos + 8].try_into().ok()?;
+    Some((BoxRef { start: pos, size }, kind))
+}
+
+fn container_header(kind: &[u8; 4]) -> Option<usize> {
+    match kind {
+        b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" => Some(8),
+        b"stsd" => Some(16),
+        b"avc1" => Some(86),
+        _ => None,
+    }
+}
+
+fn find_path(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    target: &[u8; 4],
+    path: &mut Vec<BoxRef>,
+    found: &mut Option<Vec<BoxRef>>,
+) {
+    let mut pos = start;
+    while let Some((box_ref, kind)) = read_box(data, pos, end) {
+        path.push(box_ref);
+        if &kind == target {
+            *found = Some(path.clone());
+            return;
+        }
+        if let Some(header) = container_header(&kind) {
+            let child_start = box_ref.start + header;
+            find_path(data, child_start, box_ref.start + box_ref.size, target, path, found);
+            if found.is_some() {
+                return;
+            }
+        }
+        path.pop();
+        pos = box_ref.start + box_ref.size;
+    }
+}
+
+fn patch_color_box(path: &Path) -> std::io::Result<()> {
+    let data = std::fs::read(path)?;
+    let mut current = Vec::new();
+    let mut found = None;
+    find_path(&data, 0, data.len(), b"avc1", &mut current, &mut found);
+    let Some(path_boxes) = found else {
+        return Ok(());
+    };
+    let Some(avc1) = path_boxes.last().copied() else {
+        return Ok(());
+    };
+    let insert_at = avc1.start + avc1.size;
+    let colr: [u8; 19] = [
+        0, 0, 0, 19, b'c', b'o', b'l', b'r', b'n', b'c', b'l', b'x', 0, 1, 0, 1, 0, 1, 0,
+    ];
+    let mut patched = data;
+    patched.splice(insert_at..insert_at, colr.iter().copied());
+    for box_ref in &path_boxes {
+        let start = box_ref.start;
+        if start + 8 > patched.len() {
+            continue;
+        }
+        let current_size = u32::from_be_bytes(patched[start..start + 4].try_into().unwrap());
+        if current_size == 1 {
+            continue;
+        }
+        let new_size = current_size.saturating_add(colr.len() as u32);
+        patched[start..start + 4].copy_from_slice(&new_size.to_be_bytes());
+    }
+    std::fs::write(path, patched)
 }
 
 fn to_wide(path: &Path) -> Vec<u16> {

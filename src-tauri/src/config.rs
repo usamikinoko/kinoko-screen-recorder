@@ -3,19 +3,57 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+pub struct RegionRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
 pub struct RecordingOptions {
     pub fps: u32,
     pub quality: String,
+    pub bitrate: String,
+    pub saturation: f32,
+    pub mode: String,
+    pub window_id: Option<i64>,
+    pub window_title: Option<String>,
+    pub window_width: Option<u32>,
+    pub window_height: Option<u32>,
+    pub region: Option<RegionRect>,
     pub system_audio: bool,
     pub microphone: bool,
     pub show_cursor: bool,
 }
 
+impl Default for RecordingOptions {
+    fn default() -> Self {
+        Self {
+            fps: 30,
+            quality: "1080p".into(),
+            bitrate: "high".into(),
+            saturation: 1.0,
+            mode: "fullscreen".into(),
+            window_id: None,
+            window_title: None,
+            window_width: None,
+            window_height: None,
+            region: None,
+            system_audio: true,
+            microphone: false,
+            show_cursor: true,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
 pub struct Settings {
     pub save_dir: String,
-    pub bubble_corner: String,
+    pub bubble_position: Option<[i32; 2]>,
     pub bubble_size: String,
     pub bubble_opacity: f64,
     pub bubble_show_timer: bool,
@@ -23,7 +61,22 @@ pub struct Settings {
     pub restore_main: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            save_dir: String::new(),
+            bubble_position: None,
+            bubble_size: "medium".into(),
+            bubble_opacity: 0.92,
+            bubble_show_timer: true,
+            hide_main: true,
+            restore_main: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
 pub struct AppConfig {
     pub options: RecordingOptions,
     pub settings: Settings,
@@ -44,39 +97,27 @@ pub struct Recording {
 }
 
 impl AppConfig {
-    pub fn default_with_dir(default_dir: &Path) -> Self {
-        Self {
-            options: RecordingOptions {
-                fps: 30,
-                quality: "1080p".into(),
-                system_audio: true,
-                microphone: false,
-                show_cursor: true,
-            },
-            settings: Settings {
-                save_dir: default_dir.to_string_lossy().to_string(),
-                bubble_corner: "bottom-right".into(),
-                bubble_size: "medium".into(),
-                bubble_opacity: 0.92,
-                bubble_show_timer: true,
-                hide_main: true,
-                restore_main: true,
-            },
-        }
-    }
-
     pub fn normalize(&mut self, default_dir: &Path) {
         if self.options.fps != 30 && self.options.fps != 60 {
             self.options.fps = 30;
         }
-        if self.options.quality != "1080p" && self.options.quality != "720p" {
+        if !matches!(self.options.quality.as_str(), "native" | "1080p" | "720p") {
             self.options.quality = "1080p".into();
         }
         if !matches!(
-            self.settings.bubble_corner.as_str(),
-            "bottom-right" | "bottom-left" | "top-right" | "top-left"
+            self.options.bitrate.as_str(),
+            "standard" | "high" | "ultra"
         ) {
-            self.settings.bubble_corner = "bottom-right".into();
+            self.options.bitrate = "high".into();
+        }
+        self.options.saturation = self.options.saturation.clamp(0.6, 1.6);
+        if !matches!(self.options.mode.as_str(), "fullscreen" | "window" | "region") {
+            self.options.mode = "fullscreen".into();
+        }
+        if let Some(region) = self.options.region {
+            if region.width < 8 || region.height < 8 {
+                self.options.region = None;
+            }
         }
         if !matches!(self.settings.bubble_size.as_str(), "small" | "medium" | "large") {
             self.settings.bubble_size = "medium".into();
@@ -111,7 +152,7 @@ impl Store {
         let mut config = fs::read_to_string(self.config_path())
             .ok()
             .and_then(|s| serde_json::from_str::<AppConfig>(&s).ok())
-            .unwrap_or_else(|| AppConfig::default_with_dir(&self.default_dir));
+            .unwrap_or_default();
         config.normalize(&self.default_dir);
         config
     }

@@ -1,11 +1,13 @@
+use std::collections::VecDeque;
 use std::time::Duration;
 
-use windows::core::GUID;
+use windows::core::{GUID, Interface};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Variant::VARIANT;
 
-use super::convert::Bgra2Nv12;
+use super::convert::{Bgra2Nv12, SourceArea};
 use super::{EncodedSample, ParameterSets, RecorderError, Result, VideoConfig};
 
 const HNS_PER_SEC: i64 = 10_000_000;
@@ -14,49 +16,37 @@ pub struct MfH264Encoder {
     transform: IMFTransform,
     input_stream_id: u32,
     output_stream_id: u32,
-    _device_manager: IMFDXGIDeviceManager,
     cfg: VideoConfig,
     params: ParameterSets,
     started: bool,
     converter: Bgra2Nv12,
+    pending_times: VecDeque<Duration>,
 }
 
 impl MfH264Encoder {
-    pub fn new(
-        device: &ID3D11Device,
-        cfg: VideoConfig,
-        src_width: u32,
-        src_height: u32,
-    ) -> Result<Self> {
+    pub fn new(device: &ID3D11Device, cfg: VideoConfig) -> Result<Self> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
 
-            let device_manager = create_device_manager(device)?;
             let (transform, activate) = enumerate_h264_encoder()?;
             let (input_id, output_id) = stream_ids(&transform)?;
 
+            configure_encoder(&transform, &cfg);
             set_output_type(&transform, output_id, &cfg)?;
             set_input_type(&transform, input_id, &cfg)?;
-            let converter = Bgra2Nv12::new(
-                device,
-                src_width,
-                src_height,
-                cfg.width,
-                cfg.height,
-                cfg.fps,
-            )?;
+            let converter = Bgra2Nv12::new(device, cfg.width, cfg.height)?;
             drop(activate);
 
             Ok(Self {
                 transform,
                 input_stream_id: input_id,
                 output_stream_id: output_id,
-                _device_manager: device_manager,
                 cfg,
                 params: ParameterSets::default(),
                 started: false,
                 converter,
+                pending_times: VecDeque::new(),
             })
         }
     }
@@ -82,16 +72,18 @@ impl MfH264Encoder {
     pub fn encode(
         &mut self,
         texture: &ID3D11Texture2D,
+        area: SourceArea,
         timestamp: Duration,
         out: &mut Vec<EncodedSample>,
     ) -> Result<()> {
         self.ensure_started()?;
-        let nv12 = self.converter.convert_to_cpu(texture)?;
-        let sample = self.wrap_cpu_nv12(&nv12, timestamp)?;
+        let sample = self.build_sample(texture, area, timestamp)?;
         unsafe {
-            self.transform
-                .ProcessInput(self.input_stream_id, &sample, 0)?;
+            if let Err(error) = self.transform.ProcessInput(self.input_stream_id, &sample, 0) {
+                return Err(error.into());
+            }
         }
+        self.pending_times.push_back(timestamp);
         loop {
             match self.pull_output(out) {
                 Ok(true) => continue,
@@ -120,15 +112,22 @@ impl MfH264Encoder {
         Ok(())
     }
 
-    fn wrap_cpu_nv12(&self, nv12: &[u8], timestamp: Duration) -> Result<IMFSample> {
+    fn build_sample(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        area: SourceArea,
+        timestamp: Duration,
+    ) -> Result<IMFSample> {
+        let len = self.cfg.width as usize * self.cfg.height as usize * 3 / 2;
         unsafe {
-            let buffer = MFCreateMemoryBuffer(nv12.len() as u32)?;
+            let buffer = MFCreateMemoryBuffer(len as u32)?;
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut max_len = 0u32;
             buffer.Lock(&mut ptr, Some(&mut max_len), None)?;
-            std::ptr::copy_nonoverlapping(nv12.as_ptr(), ptr, nv12.len());
+            self.converter
+                .convert(texture, area, self.cfg.saturation, ptr)?;
             buffer.Unlock()?;
-            buffer.SetCurrentLength(nv12.len() as u32)?;
+            buffer.SetCurrentLength(len as u32)?;
 
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
@@ -192,8 +191,10 @@ impl MfH264Encoder {
                 .GetUINT32(&MFSampleExtension_CleanPoint)
                 .map(|v| v != 0)
                 .unwrap_or(false);
-            let time_hns = sample.GetSampleTime().unwrap_or(0);
-            let timestamp = Duration::from_nanos((time_hns.max(0) as u64) * 100);
+            let fallback = sample.GetSampleTime().unwrap_or(0).max(0) as u64;
+            let timestamp = self.pending_times.pop_front().unwrap_or_else(|| {
+                Duration::from_nanos(fallback * 100)
+            });
 
             let buffer = sample.ConvertToContiguousBuffer()?;
             let mut ptr: *mut u8 = std::ptr::null_mut();
@@ -229,15 +230,6 @@ impl Drop for MfH264Encoder {
             let _ = MFShutdown();
         }
     }
-}
-
-unsafe fn create_device_manager(device: &ID3D11Device) -> Result<IMFDXGIDeviceManager> {
-    let mut reset_token: u32 = 0;
-    let mut manager: Option<IMFDXGIDeviceManager> = None;
-    MFCreateDXGIDeviceManager(&mut reset_token, &mut manager)?;
-    let manager = manager.ok_or(RecorderError::NoEncoderFound)?;
-    manager.ResetDevice(device, reset_token)?;
-    Ok(manager)
 }
 
 unsafe fn enumerate_h264_encoder() -> Result<(IMFTransform, IMFActivate)> {
@@ -282,22 +274,13 @@ unsafe fn set_output_type(
     output_id: u32,
     cfg: &VideoConfig,
 ) -> Result<()> {
-    let media_type = MFCreateMediaType()?;
-    media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-    media_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-    media_type.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate)?;
-    set_frame_size(&media_type, cfg.width, cfg.height)?;
-    set_ratio(&media_type, &MF_MT_FRAME_RATE, cfg.fps, 1)?;
-    set_ratio(&media_type, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1)?;
-    media_type.SetUINT32(
-        &MF_MT_INTERLACE_MODE,
-        MFVideoInterlace_Progressive.0 as u32,
-    )?;
-    media_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?;
-    transform
-        .SetOutputType(output_id, &media_type, 0)
-        .map_err(|e| RecorderError::TypeNegotiation(format!("output: {e}")))?;
-    Ok(())
+    for profile in [eAVEncH264VProfile_High, eAVEncH264VProfile_Main] {
+        let media_type = build_video_type(cfg, profile)?;
+        if transform.SetOutputType(output_id, &media_type, 0).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(RecorderError::TypeNegotiation("output type rejected".into()))
 }
 
 unsafe fn set_input_type(transform: &IMFTransform, input_id: u32, cfg: &VideoConfig) -> Result<()> {
@@ -311,10 +294,96 @@ unsafe fn set_input_type(transform: &IMFTransform, input_id: u32, cfg: &VideoCon
         &MF_MT_INTERLACE_MODE,
         MFVideoInterlace_Progressive.0 as u32,
     );
+    set_color_attributes(&media_type);
     transform
         .SetInputType(input_id, &media_type, 0)
         .map_err(|e| RecorderError::TypeNegotiation(format!("input: {e}")))?;
     Ok(())
+}
+
+unsafe fn set_color_attributes(media_type: &IMFMediaType) {
+    let _ = media_type.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32);
+    let _ = media_type.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32);
+    let _ = media_type.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32);
+    let _ = media_type.SetUINT32(
+        &MF_MT_VIDEO_NOMINAL_RANGE,
+        MFNominalRange_16_235.0 as u32,
+    );
+}
+
+unsafe fn build_video_type(cfg: &VideoConfig, profile: eAVEncH264VProfile) -> Result<IMFMediaType> {
+    let media_type = MFCreateMediaType()?;
+    media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+    media_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+    media_type.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate)?;
+    set_frame_size(&media_type, cfg.width, cfg.height)?;
+    set_ratio(&media_type, &MF_MT_FRAME_RATE, cfg.fps, 1)?;
+    set_ratio(&media_type, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1)?;
+    media_type.SetUINT32(
+        &MF_MT_INTERLACE_MODE,
+        MFVideoInterlace_Progressive.0 as u32,
+    )?;
+    media_type.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
+    set_color_attributes(&media_type);
+    Ok(media_type)
+}
+
+unsafe fn configure_encoder(transform: &IMFTransform, cfg: &VideoConfig) {
+    let Ok(codec) = transform.cast::<ICodecAPI>() else {
+        return;
+    };
+    let set_u32 = |key: &GUID, value: u32| {
+        if codec.IsSupported(key).is_ok() {
+            let variant = variant_u32(value);
+            let _ = codec.SetValue(key, &variant);
+        }
+    };
+    set_u32(
+        &CODECAPI_AVEncCommonRateControlMode,
+        eAVEncCommonRateControlMode_Quality.0 as u32,
+    );
+    set_u32(&CODECAPI_AVEncCommonQuality, cfg.quality.clamp(1, 100));
+    set_u32(&CODECAPI_AVEncCommonQualityVsSpeed, 70);
+    set_u32(&CODECAPI_AVEncMPVGOPSize, cfg.fps.max(1) * 2);
+    set_u32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+    if codec.IsSupported(&CODECAPI_AVEncH264CABACEnable).is_ok() {
+        let variant = variant_bool(true);
+        let _ = codec.SetValue(&CODECAPI_AVEncH264CABACEnable, &variant);
+    }
+}
+
+fn variant_u32(value: u32) -> VARIANT {
+    use windows::Win32::System::Variant::{VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
+    VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_UI4,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: VARIANT_0_0_0 { ulVal: value },
+            }),
+        },
+    }
+}
+
+fn variant_bool(value: bool) -> VARIANT {
+    use windows::Win32::Foundation::VARIANT_BOOL;
+    use windows::Win32::System::Variant::{VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL};
+    let bool_value = if value { VARIANT_BOOL(-1) } else { VARIANT_BOOL(0) };
+    VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_BOOL,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: VARIANT_0_0_0 {
+                    boolVal: bool_value,
+                },
+            }),
+        },
+    }
 }
 
 unsafe fn set_frame_size(mt: &IMFMediaType, w: u32, h: u32) -> Result<()> {

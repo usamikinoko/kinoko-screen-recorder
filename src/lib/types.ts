@@ -1,10 +1,26 @@
-export type Quality = '1080p' | '720p'
-export type BubbleCorner = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left'
+export type Quality = 'native' | '1080p' | '720p'
+export type BitratePreset = 'standard' | 'high' | 'ultra'
+export type RecordMode = 'fullscreen' | 'window' | 'region'
 export type BubbleSize = 'small' | 'medium' | 'large'
+
+export interface RegionRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
 
 export interface RecordingOptions {
   fps: number
   quality: Quality
+  bitrate: BitratePreset
+  saturation: number
+  mode: RecordMode
+  window_id: number | null
+  window_title: string | null
+  window_width: number | null
+  window_height: number | null
+  region: RegionRect | null
   system_audio: boolean
   microphone: boolean
   show_cursor: boolean
@@ -12,7 +28,7 @@ export interface RecordingOptions {
 
 export interface Settings {
   save_dir: string
-  bubble_corner: BubbleCorner
+  bubble_position: [number, number] | null
   bubble_size: BubbleSize
   bubble_opacity: number
   bubble_show_timer: boolean
@@ -52,6 +68,24 @@ export interface FinishedPayload {
 export interface BubbleOpenPayload {
   settings: Settings
   status: RecorderStatus
+}
+
+export interface RegionSelectedPayload {
+  region: RegionRect
+}
+
+export interface WindowInfo {
+  id: number
+  title: string
+  process: string
+  width: number
+  height: number
+}
+
+export interface PrimaryDisplay {
+  width: number
+  height: number
+  scale_factor: number
 }
 
 export type Page = 'record' | 'settings'

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Switch } from './Switch'
+import { Switch } from 'antd'
 
 interface ToggleCardProps {
   icon: ReactNode
@@ -14,7 +14,13 @@ export function ToggleCard({ icon, label, checked, onChange, disabled }: ToggleC
     <div className={`toggle-card ${checked ? 'active' : ''} ${disabled ? 'disabled' : ''}`}>
       <span className="toggle-card-icon">{icon}</span>
       <span className="toggle-card-label">{label}</span>
-      <Switch checked={checked} onChange={onChange} disabled={disabled} label={label} />
+      <Switch
+        size="small"
+        checked={checked}
+        onChange={onChange}
+        disabled={disabled}
+        aria-label={label}
+      />
     </div>
   )
 }
