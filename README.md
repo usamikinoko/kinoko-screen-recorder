@@ -21,17 +21,17 @@
 - 固定帧率调度：静态画面复用帧，编码落后时按时间轴丢帧而不拉长/压缩视频时长
 - 输出后写入 MP4 `colr` 原子（BT.709 / Limited），保证播放器色彩一致
 
-## 开发
+## 一键脚本
+
+- 开发启动：双击 `run.bat`（自动检查 Node/Rust、安装依赖、启动 Tauri 开发模式）
+- 单文件打包：双击 `build.bat`（生成 `release\LightScreen.exe`，前端资源已内嵌，可直接运行；依赖系统 WebView2 Runtime）
+
+也可手动执行：
 
 ```sh
 npm install
 npm run tauri dev
-```
-
-## 构建
-
-```sh
-npm run tauri build
+npx tauri build --no-bundle
 ```
 
 ## 许可

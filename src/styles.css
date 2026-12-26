@@ -331,26 +331,13 @@ h2 {
 
 /* antd compact refinements */
 
-.ant-segmented {
-  padding: 2px;
-  border-radius: 8px;
-  background: #f1efe9;
-}
-
-.ant-segmented .ant-segmented-item {
-  border-radius: 6px;
-}
-
 .ant-segmented .ant-segmented-item-label {
-  min-height: 24px;
-  line-height: 24px;
-  padding: 0 10px;
   font-size: 12.5px;
   font-weight: 600;
 }
 
-.ant-segmented .ant-segmented-item-selected {
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 0 0 1px rgba(0, 0, 0, 0.03);
+.ant-segmented .segmented-with-icon {
+  vertical-align: middle;
 }
 
 .ant-btn {
@@ -358,14 +345,8 @@ h2 {
   box-shadow: none;
 }
 
-.ant-switch.ant-switch-small {
-  min-width: 32px;
-  height: 18px;
-  line-height: 18px;
-}
-
 .ant-slider {
-  margin: 5px 4px;
+  margin: 4px 4px;
 }
 
 .ant-modal .ant-modal-content {
@@ -859,6 +840,10 @@ h2 {
 .picker-toolbar .ant-input-affix-wrapper,
 .picker-toolbar .ant-input {
   font-size: 13px;
+}
+
+.picker-toolbar .ant-btn {
+  height: 24px;
 }
 
 .window-picker-list {

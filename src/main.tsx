@@ -29,6 +29,23 @@ const theme = {
     motionDurationMid: '0.16s',
     boxShadowSecondary: '0 10px 30px rgba(20, 20, 20, 0.14)',
   },
+  components: {
+    Segmented: {
+      trackBg: '#f1efe9',
+      itemSelectedBg: '#ffffff',
+      itemColor: '#7b7871',
+      itemHoverColor: '#171717',
+      itemSelectedColor: '#171717',
+      itemHoverBg: 'rgba(0, 0, 0, 0.04)',
+      trackPadding: 2,
+    },
+    Button: {
+      fontWeight: 550,
+      primaryShadow: 'none',
+      defaultShadow: 'none',
+      dangerShadow: 'none',
+    },
+  },
 }
 
 createRoot(document.getElementById('root')!).render(
