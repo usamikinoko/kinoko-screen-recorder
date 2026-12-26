@@ -30,7 +30,7 @@ if errorlevel 1 (
 )
 
 :deps_ok
-echo Building portable single-file LightScreen.exe...
+echo Building portable single-file KinokoScreenRecorder.exe...
 call npx tauri build --no-bundle
 set "CODE=%ERRORLEVEL%"
 if not "%CODE%"=="0" (
@@ -40,8 +40,8 @@ if not "%CODE%"=="0" (
 )
 
 set "RELEASE_EXE="
-if exist "src-tauri\target\release\light-screen.exe" set "RELEASE_EXE=src-tauri\target\release\light-screen.exe"
-if not defined RELEASE_EXE if exist "src-tauri\target\release\Light Screen.exe" set "RELEASE_EXE=src-tauri\target\release\Light Screen.exe"
+if exist "src-tauri\target\release\kinoko-screen-recorder.exe" set "RELEASE_EXE=src-tauri\target\release\kinoko-screen-recorder.exe"
+if not defined RELEASE_EXE if exist "src-tauri\target\release\Kinoko Screen Recorder.exe" set "RELEASE_EXE=src-tauri\target\release\Kinoko Screen Recorder.exe"
 if not defined RELEASE_EXE (
   echo Could not find the built executable.
   if /i not "%~1"=="--no-pause" pause
@@ -49,13 +49,13 @@ if not defined RELEASE_EXE (
 )
 
 if not exist "release" mkdir "release"
-copy /Y "%RELEASE_EXE%" "release\LightScreen.exe" >nul
+copy /Y "%RELEASE_EXE%" "release\KinokoScreenRecorder.exe" >nul
 if errorlevel 1 (
   echo Failed to copy portable executable.
   if /i not "%~1"=="--no-pause" pause
   exit /b 1
 )
 
-echo Portable build ready: %CD%\release\LightScreen.exe
+echo Portable build ready: %CD%\release\KinokoScreenRecorder.exe
 if /i not "%~1"=="--no-pause" pause
 exit /b 0

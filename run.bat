@@ -30,7 +30,7 @@ if errorlevel 1 (
 )
 
 :deps_ok
-echo Starting Light Screen in development mode...
+echo Starting Kinoko Screen Recorder in development mode...
 call npx tauri dev
 set "CODE=%ERRORLEVEL%"
 if not "%CODE%"=="0" pause

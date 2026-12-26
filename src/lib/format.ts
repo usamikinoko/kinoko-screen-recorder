@@ -37,6 +37,12 @@ export function formatDate(timestamp: number): string {
   return date.getFullYear() === now.getFullYear() ? base : `${date.getFullYear()}年${base}`
 }
 
+export function formatMemory(bytes: number): string {
+  const mb = bytes / (1024 * 1024)
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`
+  return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`
+}
+
 export function errorMessage(error: unknown): string {
   if (typeof error === 'string') return error
   if (error instanceof Error) return error.message

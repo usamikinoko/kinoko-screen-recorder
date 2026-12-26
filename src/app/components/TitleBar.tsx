@@ -35,7 +35,7 @@ export function TitleBar() {
     <header className="titlebar" onMouseDown={startDrag} onDoubleClick={toggleMaximize}>
       <div className="titlebar-brand">
         <img src="/favicon.svg" alt="" className="titlebar-logo" />
-        <span>Light Screen</span>
+        <span>Kinoko Screen Recorder</span>
       </div>
       <div className="titlebar-drag" />
       <div className="titlebar-controls">

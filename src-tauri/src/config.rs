@@ -49,6 +49,9 @@ impl Default for RecordingOptions {
     }
 }
 
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+R";
+pub const DEFAULT_MEMORY_POLL_MS: u64 = 2000;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -59,6 +62,10 @@ pub struct Settings {
     pub bubble_show_timer: bool,
     pub hide_main: bool,
     pub restore_main: bool,
+    pub theme: String,
+    pub primary_color: String,
+    pub hotkey: String,
+    pub memory_poll_ms: u64,
 }
 
 impl Default for Settings {
@@ -71,6 +78,10 @@ impl Default for Settings {
             bubble_show_timer: true,
             hide_main: true,
             restore_main: true,
+            theme: "light".into(),
+            primary_color: "red".into(),
+            hotkey: DEFAULT_HOTKEY.into(),
+            memory_poll_ms: DEFAULT_MEMORY_POLL_MS,
         }
     }
 }
@@ -126,6 +137,27 @@ impl AppConfig {
         if self.settings.save_dir.trim().is_empty() {
             self.settings.save_dir = default_dir.to_string_lossy().to_string();
         }
+        if !matches!(self.settings.theme.as_str(), "light" | "dark") {
+            self.settings.theme = "light".into();
+        }
+        if !matches!(
+            self.settings.primary_color.as_str(),
+            "red" | "orange" | "yellow" | "green" | "blue" | "cyan" | "purple" | "gray"
+        ) {
+            self.settings.primary_color = "red".into();
+        }
+        let hotkey = self.settings.hotkey.trim();
+        if hotkey.is_empty() {
+            self.settings.hotkey = DEFAULT_HOTKEY.into();
+        } else {
+            self.settings.hotkey = hotkey.to_string();
+        }
+        if !matches!(
+            self.settings.memory_poll_ms,
+            500 | 1000 | 2000 | 3000 | 5000 | 10000
+        ) {
+            self.settings.memory_poll_ms = DEFAULT_MEMORY_POLL_MS;
+        }
     }
 }
 
@@ -163,6 +195,10 @@ impl Store {
             let _ = fs::write(self.config_path(), json);
         }
         config
+    }
+
+    pub fn normalize(&self, config: &mut AppConfig) {
+        config.normalize(&self.default_dir);
     }
 
     pub fn load_history(&self) -> Vec<Recording> {

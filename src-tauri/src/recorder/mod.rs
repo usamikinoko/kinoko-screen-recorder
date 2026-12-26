@@ -724,7 +724,7 @@ mod tests {
     use super::*;
 
     fn test_options(name: &str, mode: RecordMode) -> StartOptions {
-        let dir = std::env::temp_dir().join("light-screen-test");
+        let dir = std::env::temp_dir().join("kinoko-screen-test");
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(name);
         let _ = std::fs::remove_file(&path);

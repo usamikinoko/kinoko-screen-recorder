@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import type {
   AppConfig,
   FinishedPayload,
+  HotkeyStatus,
   PrimaryDisplay,
   RecorderStatus,
   Recording,
@@ -12,6 +13,10 @@ import type {
 export const api = {
   getConfig: () => invoke<AppConfig>('get_config'),
   updateConfig: (config: AppConfig) => invoke<AppConfig>('update_config', { config }),
+  getHotkeyStatus: () => invoke<HotkeyStatus>('get_hotkey_status'),
+  setHotkeyCapture: (active: boolean) => invoke<void>('set_hotkey_capture', { active }),
+  openUrl: (url: string) => invoke<void>('open_url', { url }),
+  getProcessMemory: () => invoke<number>('get_process_memory'),
   saveBubblePosition: (x: number, y: number) => invoke<void>('save_bubble_position', { x, y }),
   resetBubblePosition: () => invoke<AppConfig>('reset_bubble_position'),
   listWindows: () => invoke<WindowInfo[]>('list_windows'),
@@ -37,4 +42,5 @@ export const events = {
   started: 'recording-started',
   bubbleOpen: 'bubble-open',
   regionSelected: 'region-selected',
+  hotkeyStart: 'hotkey-start',
 } as const

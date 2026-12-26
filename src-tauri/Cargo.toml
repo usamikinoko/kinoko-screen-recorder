@@ -1,5 +1,5 @@
 [package]
-name = "light-screen"
+name = "kinoko-screen-recorder"
 version = "0.1.0"
 edition = "2021"
 
@@ -7,8 +7,9 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -38,6 +39,8 @@ windows = { version = "0.62", features = [
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Threading",
   "Win32_System_SystemInformation",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_Devices_FunctionDiscovery",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Shell",

@@ -1,4 +1,4 @@
-# Light Screen
+# Kinoko Screen Recorder
 
 轻量 Windows 屏幕录制工具，基于 Tauri 2 与 Windows 原生捕获 / 编码管线（WGC + D3D11 + Media Foundation），不依赖 FFmpeg。
 
@@ -7,11 +7,15 @@
 - 三种录制模式：全屏、指定窗口、自定义选区
 - 原始 / 1080p / 720p 分辨率（保持原比例），30 / 60 fps
 - 智能可变码率（Quality VBR，类似 OBS 的 CRF/CQP 思路）：按画面复杂度自动分配码率
-- 画面饱和度调节、鼠标指针开关、系统声音与麦克风混音
 - H.264 High + CABAC + AAC 48 kHz，MP4 写入 BT.709 / Limited 色彩标记
-- 无边框主窗口与自定义标题栏；3 秒倒计时，录制时主窗口可自动隐藏
-- 可拖拽置顶悬浮球：计时、暂停 / 继续、停止；尺寸、不透明度、计时显示可调
+- 画面饱和度调节、鼠标指针开关、系统声音与麦克风混音
+- 无边框主窗口与自定义标题栏，关闭窗口后隐藏到系统托盘，可从托盘重新打开或退出
+- 浅色 / 深色主题，八种主题色（红橙黄绿蓝青紫灰），统一 4px 圆角与素色色板
+- 全局录制热键（默认 `Ctrl+Shift+R`），支持在设置页自定义
+- 设置页可调节悬浮球尺寸、不透明度、计时显示、位置重置，以及内存刷新间隔
+- 可拖拽置顶悬浮球：计时、暂停 / 继续、停止
 - 录制历史：播放、定位文件、删除；保存目录可配置
+- 底部状态栏显示应用内存占用与 GitHub 仓库入口
 
 ## 录制管线
 
@@ -24,7 +28,7 @@
 ## 一键脚本
 
 - 开发启动：双击 `run.bat`（自动检查 Node/Rust、安装依赖、启动 Tauri 开发模式）
-- 单文件打包：双击 `build.bat`（生成 `release\LightScreen.exe`，前端资源已内嵌，可直接运行；依赖系统 WebView2 Runtime）
+- 单文件打包：双击 `build.bat`（生成 `release\KinokoScreenRecorder.exe`，前端资源已内嵌，可直接运行；依赖系统 WebView2 Runtime）
 
 也可手动执行：
 
@@ -33,6 +37,8 @@ npm install
 npm run tauri dev
 npx tauri build --no-bundle
 ```
+
+仓库：https://github.com/usamikinoko/kinoko-screen-recorder
 
 ## 许可
 

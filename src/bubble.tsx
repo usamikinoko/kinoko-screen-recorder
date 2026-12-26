@@ -4,6 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { listen } from '@tauri-apps/api/event'
 import { api, events } from './lib/api'
 import { formatClock } from './lib/format'
+import { applyAppearance } from './lib/theme'
 import { useRecorderStatus } from './lib/useRecorder'
 import type { BubbleOpenPayload, Settings } from './lib/types'
 import { BUBBLE_DIAMETERS } from './lib/types'
@@ -38,6 +39,11 @@ function Bubble() {
   const diameter = BUBBLE_DIAMETERS[settings?.bubble_size ?? 'medium']
   const opacity = settings?.bubble_opacity ?? 0.92
   const showTimer = settings?.bubble_show_timer ?? true
+  const primaryColor = settings?.primary_color ?? 'red'
+
+  useEffect(() => {
+    applyAppearance({ theme: 'dark', primary_color: primaryColor })
+  }, [primaryColor])
 
   const togglePause = async () => {
     if (busy) return
@@ -46,6 +52,8 @@ function Bubble() {
       const next = await api.setPaused(!status.paused)
       setStatus(next)
     } catch {
+      // ignore transient errors
+    } finally {
       setBusy(false)
     }
   }
@@ -56,6 +64,8 @@ function Bubble() {
     try {
       await api.stopRecording()
     } catch {
+      // ignore transient errors
+    } finally {
       setBusy(false)
     }
   }

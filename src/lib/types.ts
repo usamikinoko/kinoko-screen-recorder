@@ -2,6 +2,16 @@ export type Quality = 'native' | '1080p' | '720p'
 export type BitratePreset = 'standard' | 'high' | 'ultra'
 export type RecordMode = 'fullscreen' | 'window' | 'region'
 export type BubbleSize = 'small' | 'medium' | 'large'
+export type ThemeMode = 'light' | 'dark'
+export type PrimaryColor =
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'blue'
+  | 'cyan'
+  | 'purple'
+  | 'gray'
 
 export interface RegionRect {
   x: number
@@ -34,6 +44,15 @@ export interface Settings {
   bubble_show_timer: boolean
   hide_main: boolean
   restore_main: boolean
+  theme: ThemeMode
+  primary_color: PrimaryColor
+  hotkey: string
+  memory_poll_ms: number
+}
+
+export interface HotkeyStatus {
+  registered: boolean
+  error: string | null
 }
 
 export interface AppConfig {

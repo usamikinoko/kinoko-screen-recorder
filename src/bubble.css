@@ -52,7 +52,7 @@ body {
 }
 
 .bubble-circle.paused {
-  border-color: rgba(240, 178, 74, 0.6);
+  border-color: rgba(255, 255, 255, 0.38);
 }
 
 .bubble-head {
@@ -67,15 +67,15 @@ body {
   width: calc(var(--d) * 0.055);
   height: calc(var(--d) * 0.055);
   border-radius: 50%;
-  background: #ff5a5f;
-  box-shadow: 0 0 0 calc(var(--d) * 0.018) rgba(255, 90, 95, 0.18);
+  background: var(--accent, #e5484d);
+  box-shadow: 0 0 0 calc(var(--d) * 0.018) var(--accent-soft, rgba(229, 72, 77, 0.18));
   animation: bubble-pulse 1.4s infinite;
   flex-shrink: 0;
 }
 
 .bubble-circle.paused .bubble-dot {
-  background: #f0b24a;
-  box-shadow: 0 0 0 calc(var(--d) * 0.018) rgba(240, 178, 74, 0.18);
+  background: #9b9b9b;
+  box-shadow: none;
   animation: none;
 }
 
@@ -121,7 +121,7 @@ body {
 }
 
 .bubble-btn.stop:hover {
-  background: #e5484d;
+  background: var(--accent, #e5484d);
 }
 
 .bubble-btn:disabled {

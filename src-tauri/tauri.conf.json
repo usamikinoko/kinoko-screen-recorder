@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Light Screen",
+  "productName": "Kinoko Screen Recorder",
   "version": "0.1.0",
-  "identifier": "com.usamikinoko.lightscreen",
+  "identifier": "com.usamikinoko.kinokoscreenrecorder",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,19 +13,20 @@
     "windows": [
       {
         "label": "main",
-        "title": "Light Screen",
+        "title": "Kinoko Screen Recorder",
         "width": 940,
-        "height": 660,
+        "height": 676,
         "minWidth": 880,
-        "minHeight": 600,
+        "minHeight": 620,
         "center": true,
         "resizable": true,
         "decorations": false,
+        "shadow": false,
         "visible": true
       },
       {
         "label": "bubble",
-        "title": "Light Screen",
+        "title": "Kinoko Screen Recorder",
         "url": "bubble.html",
         "width": 140,
         "height": 140,

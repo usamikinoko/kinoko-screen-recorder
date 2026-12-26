@@ -1,6 +1,7 @@
 import { useEffect, useState, type PointerEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api } from './lib/api'
+import { applyAppearance } from './lib/theme'
 import './region.css'
 
 interface Rect {
@@ -26,6 +27,10 @@ function RegionSelector() {
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
+    api
+      .getConfig()
+      .then((config) => applyAppearance(config.settings))
+      .catch(() => {})
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         api.cancelRegionSelection().catch(() => {})

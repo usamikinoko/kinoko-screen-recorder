@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
-import { App as AntApp } from 'antd'
+import { App as AntApp, ConfigProvider } from 'antd'
+import zhCN from 'antd/locale/zh_CN'
 import { api, events } from '../lib/api'
 import { errorMessage } from '../lib/format'
+import { applyAppearance, buildAntdTheme, type Appearance } from '../lib/theme'
 import { useRecorderStatus } from '../lib/useRecorder'
 import type {
   AppConfig,
@@ -12,16 +14,45 @@ import type {
   PrimaryDisplay,
   Recording,
   RegionSelectedPayload,
+  Settings,
 } from '../lib/types'
 import { CountdownOverlay } from './components/CountdownOverlay'
 import { RecordPage } from './components/RecordPage'
 import { SettingsPage } from './components/SettingsPage'
 import { Sidebar } from './components/Sidebar'
+import { StatusBar } from './components/StatusBar'
 import { TitleBar } from './components/TitleBar'
 
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 
+const defaultAppearance: Appearance = { theme: 'light', primary_color: 'red' }
+
 export default function App() {
+  const [appearance, setAppearance] = useState<Appearance>(defaultAppearance)
+
+  useEffect(() => {
+    applyAppearance(appearance)
+  }, [appearance])
+
+  const theme = useMemo(() => buildAntdTheme(appearance), [appearance])
+  const handleAppearance = useCallback((settings: Settings) => {
+    setAppearance((prev) =>
+      prev.theme === settings.theme && prev.primary_color === settings.primary_color
+        ? prev
+        : { theme: settings.theme, primary_color: settings.primary_color },
+    )
+  }, [])
+
+  return (
+    <ConfigProvider locale={zhCN} theme={theme}>
+      <AntApp>
+        <Workspace onAppearance={handleAppearance} />
+      </AntApp>
+    </ConfigProvider>
+  )
+}
+
+function Workspace({ onAppearance }: { onAppearance: (settings: Settings) => void }) {
   const { message } = AntApp.useApp()
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [recordings, setRecordings] = useState<Recording[]>([])
@@ -34,6 +65,7 @@ export default function App() {
   const configRef = useRef<AppConfig | null>(null)
   const saveTimer = useRef<number | undefined>(undefined)
   const cancelRef = useRef(false)
+  const beginRef = useRef<() => void>(() => {})
 
   useEffect(() => {
     api
@@ -46,6 +78,10 @@ export default function App() {
     api.listRecordings().then(setRecordings).catch(() => {})
     api.getPrimaryDisplay().then(setDisplay).catch(() => {})
   }, [message])
+
+  useEffect(() => {
+    if (config) onAppearance(config.settings)
+  }, [config, onAppearance])
 
   useEffect(() => {
     const unlistenFinished = listen<FinishedPayload>(events.finished, (e) => {
@@ -63,9 +99,13 @@ export default function App() {
       }))
       setPage('record')
     })
+    const unlistenHotkey = listen(events.hotkeyStart, () => {
+      beginRef.current()
+    })
     return () => {
       unlistenFinished.then((fn) => fn())
       unlistenRegion.then((fn) => fn())
+      unlistenHotkey.then((fn) => fn())
     }
   }, [message])
 
@@ -84,6 +124,13 @@ export default function App() {
         }
       } catch (e) {
         message.error(errorMessage(e))
+        try {
+          const current = await api.getConfig()
+          configRef.current = current
+          setConfig(current)
+        } catch {
+          // keep optimistic state if reload fails
+        }
       }
     }, 160)
   }
@@ -101,6 +148,7 @@ export default function App() {
     if (!configRef.current || starting) return
     setStarting(true)
     cancelRef.current = false
+    setPage('record')
     try {
       for (let n = 3; n >= 1; n -= 1) {
         if (cancelRef.current) return
@@ -118,6 +166,7 @@ export default function App() {
       setStarting(false)
     }
   }
+  beginRef.current = beginRecording
 
   const cancelCountdown = () => {
     cancelRef.current = true
@@ -205,8 +254,10 @@ export default function App() {
     return (
       <div className="app-frame">
         <TitleBar />
-        <div className="loading-screen">
-          <img src="/favicon.svg" alt="" />
+        <div className="app-shell loading-shell">
+          <div className="loading-screen">
+            <img src="/favicon.svg" alt="" />
+          </div>
         </div>
       </div>
     )
@@ -246,6 +297,7 @@ export default function App() {
           )}
         </main>
       </div>
+      <StatusBar memoryPollMs={config.settings.memory_poll_ms} />
       {countdown !== null && <CountdownOverlay value={countdown} onCancel={cancelCountdown} />}
     </div>
   )

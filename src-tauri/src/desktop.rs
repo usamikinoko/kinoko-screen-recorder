@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -6,8 +7,16 @@ use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+    TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -203,21 +212,108 @@ pub fn open_path(path: &Path) -> Result<(), String> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
+    shell_open(PCWSTR(wide.as_ptr()))
+}
+
+pub fn open_url(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("无效链接".into());
+    }
+    let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    shell_open(PCWSTR(wide.as_ptr()))
+}
+
+fn shell_open(target: PCWSTR) -> Result<(), String> {
     let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
     let result = unsafe {
         ShellExecuteW(
             None,
             PCWSTR(operation.as_ptr()),
-            PCWSTR(wide.as_ptr()),
+            target,
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )
     };
     if result.0 as isize <= 32 {
-        return Err("无法打开文件".into());
+        return Err("无法打开链接".into());
     }
     Ok(())
+}
+
+pub fn process_memory_bytes() -> u64 {
+    let own_pid = std::process::id();
+    let own = working_set(own_pid).unwrap_or(0);
+    let processes = process_snapshot();
+    if processes.is_empty() {
+        return own;
+    }
+    let mut wanted: HashSet<u32> = HashSet::new();
+    wanted.insert(own_pid);
+    loop {
+        let before = wanted.len();
+        for (pid, parent) in &processes {
+            if wanted.contains(parent) {
+                wanted.insert(*pid);
+            }
+        }
+        if wanted.len() == before {
+            break;
+        }
+    }
+    let mut total = 0u64;
+    for pid in wanted {
+        if let Some(bytes) = working_set(pid) {
+            total += bytes;
+        }
+    }
+    total.max(own)
+}
+
+fn process_snapshot() -> Vec<(u32, u32)> {
+    let mut list = Vec::new();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return list;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                list.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    list
+}
+
+fn working_set(pid: u32) -> Option<u64> {
+    unsafe {
+        let handle = OpenProcess(
+            PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
+            false,
+            pid,
+        )
+        .ok()?;
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        let result = GetProcessMemoryInfo(
+            handle,
+            &mut counters as *mut _ as *mut PROCESS_MEMORY_COUNTERS,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        );
+        let _ = CloseHandle(handle);
+        result.ok()?;
+        Some(counters.PrivateUsage as u64)
+    }
 }
 
 pub fn reveal_path(path: &Path) -> Result<(), String> {
