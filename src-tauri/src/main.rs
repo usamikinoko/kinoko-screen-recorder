@@ -305,7 +305,7 @@ async fn stop_active_recording(app: &AppHandle, restore_ui: bool) -> FinishedPay
     };
 
     if let Some(bubble) = app.get_webview_window("bubble") {
-        let _ = bubble.hide();
+        let _ = bubble.close();
     }
     if restore_ui {
         let settings = state.config.lock().unwrap().settings.clone();
@@ -387,6 +387,30 @@ async fn update_config(
     }
     apply_bubble(&app, &saved.settings, current_status(&state));
     Ok(saved)
+}
+
+fn ensure_bubble_window(app: &AppHandle, settings: &Settings) -> Result<(), String> {
+    let bubble = match app.get_webview_window("bubble") {
+        Some(window) => window,
+        None => WebviewWindowBuilder::new(app, "bubble", WebviewUrl::App("bubble.html".into()))
+            .title("Kinoko Screen Recorder")
+            .inner_size(140.0, 140.0)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .visible(false)
+            .focused(false)
+            .build()
+            .map_err(|e| e.to_string())?,
+    };
+    desktop::exclude_from_capture(&bubble);
+    desktop::position_bubble(&bubble, &settings.bubble_size, settings.bubble_position)
+        .map_err(|e| e.to_string())?;
+    bubble.show().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -683,15 +707,7 @@ async fn start_recording(
         created_at,
         hid_main,
     });
-    if let Some(bubble) = app.get_webview_window("bubble") {
-        desktop::exclude_from_capture(&bubble);
-        let _ = desktop::position_bubble(
-            &bubble,
-            &settings.bubble_size,
-            settings.bubble_position,
-        );
-        let _ = bubble.show();
-    }
+    let _ = ensure_bubble_window(&app, &settings);
     apply_bubble(&app, &settings, status.clone());
     let _ = app.emit("recording-started", &status);
     Ok(status)
@@ -749,14 +765,6 @@ fn main() {
                 hotkey_capture: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
             });
-            if let Some(bubble) = app.get_webview_window("bubble") {
-                desktop::exclude_from_capture(&bubble);
-                let _ = desktop::position_bubble(
-                    &bubble,
-                    &config.settings.bubble_size,
-                    config.settings.bubble_position,
-                );
-            }
             setup_tray(app)?;
             register_initial_hotkey(app.handle(), config.settings.hotkey.clone());
             Ok(())

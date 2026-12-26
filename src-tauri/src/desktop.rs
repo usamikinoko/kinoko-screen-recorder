@@ -12,7 +12,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::ProcessStatus::{
-    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    GetProcessMemoryInfo, QueryWorkingSet, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_INFORMATION,
@@ -295,12 +295,7 @@ fn process_snapshot() -> Vec<(u32, u32)> {
 
 fn working_set(pid: u32) -> Option<u64> {
     unsafe {
-        let handle = OpenProcess(
-            PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
-            false,
-            pid,
-        )
-        .ok()?;
+        let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid).ok()?;
         let mut counters = PROCESS_MEMORY_COUNTERS_EX {
             cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
             ..Default::default()
@@ -310,9 +305,39 @@ fn working_set(pid: u32) -> Option<u64> {
             &mut counters as *mut _ as *mut PROCESS_MEMORY_COUNTERS,
             std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         );
+        if result.is_err() {
+            let _ = CloseHandle(handle);
+            return None;
+        }
+        let value = private_working_set(handle, counters.WorkingSetSize as usize)
+            .unwrap_or(counters.PrivateUsage as u64);
         let _ = CloseHandle(handle);
-        result.ok()?;
-        Some(counters.PrivateUsage as u64)
+        Some(value)
+    }
+}
+
+unsafe fn private_working_set(
+    handle: windows::Win32::Foundation::HANDLE,
+    working_set_bytes: usize,
+) -> Option<u64> {
+    const PAGE_SIZE: usize = 4096;
+    const SHARED_BIT: usize = 1 << 8;
+    let pages = (working_set_bytes / PAGE_SIZE).max(256) + 512;
+    let mut capacity = pages.next_power_of_two();
+    loop {
+        let mut buffer = vec![0usize; capacity];
+        let bytes = (buffer.len() * std::mem::size_of::<usize>()) as u32;
+        if QueryWorkingSet(handle, buffer.as_mut_ptr() as *mut _, bytes).is_ok() {
+            let private_pages = buffer
+                .iter()
+                .filter(|flags| **flags != 0 && (**flags & SHARED_BIT) == 0)
+                .count() as u64;
+            return Some(private_pages * PAGE_SIZE as u64);
+        }
+        if capacity >= (1 << 20) {
+            return None;
+        }
+        capacity *= 2;
     }
 }
 

@@ -23,21 +23,6 @@
         "decorations": false,
         "shadow": false,
         "visible": true
-      },
-      {
-        "label": "bubble",
-        "title": "Kinoko Screen Recorder",
-        "url": "bubble.html",
-        "width": 140,
-        "height": 140,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "visible": false,
-        "focus": false
       }
     ],
     "security": {
